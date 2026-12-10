@@ -42,11 +42,20 @@ def render_pngs(prices, nominal, meta, threshold=pb.DEFAULT_THRESHOLD, start="20
     pb.log(f"wrote {len(pb.HORIZONS) * len(pb.WEIGHTINGS)} PNGs to {pb.CHARTS}")
 
 
-def _plot(s, avg, title, meta, path):
+def _plot(s, avg, title, meta, path, footer=None, dpi=100):
+    """footer: list of footnote paragraphs (wrapped here); default is the PCE source line."""
+    import textwrap
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(9.45, 7.95), dpi=100)
-    fig.subplots_adjust(left=0.085, right=0.905, top=0.87, bottom=0.12)
-    fig.text(0.02, 0.955, title, fontsize=15.5 if len(title) < 75 else 13.5, color=INK, va="top")
+    through = pd.Timestamp(meta["latest_month"]).strftime("%B %Y")
+    if footer is None:
+        footer = [f"Source: BEA; author's calculations from 177 detailed PCE categories. Data through {through}."]
+    lines = [l for para in footer for l in textwrap.wrap(para, 118)]
+    fig, ax = plt.subplots(figsize=(9.45, 7.95), dpi=dpi)
+    tlines = textwrap.wrap(title, 72) if len(title) > 80 else [title]
+    fig.subplots_adjust(left=0.085, right=0.905, top=0.87 - 0.035 * (len(tlines) - 1),
+                        bottom=0.12 + 0.026 * (len(lines) - 1))
+    fig.text(0.02, 0.955, "\n".join(tlines), fontsize=15.5 if len(tlines) > 1 or len(title) < 75 else 13.5,
+             color=INK, va="top", linespacing=1.3)
 
     top = 80 if s.max() <= 84 else 20 * -(-s.max() // 20)
     ax.set_ylim(0, top + 5)
@@ -71,7 +80,7 @@ def _plot(s, avg, title, meta, path):
     ax.tick_params(axis="x", length=6, labelsize=14, colors=INK, color=INK)
 
     ax.axhline(avg, color=NAVY, lw=1.2, ls=(0, (3, 2)), zorder=1)
-    ax.text(s.index[-1] + pd.DateOffset(months=18), avg - 1.2,
+    ax.text(s.index[-1] + pd.DateOffset(months=18), avg - 0.025 * (top + 5),
             f"{pb.AVG_WINDOW[0][:4]}–{pb.AVG_WINDOW[1][:4]}\naverage: {avg:.0f}%",
             color=NAVY, fontsize=12.5, ha="center", va="top", linespacing=1.0)
 
@@ -79,9 +88,9 @@ def _plot(s, avg, title, meta, path):
     ax.text(s.index[-1] + pd.DateOffset(months=5), s.iloc[-1], f"{s.iloc[-1]:.0f}%",
             color=NAVY, fontsize=15, fontweight="bold", va="center")
 
-    through = pd.Timestamp(meta["latest_month"]).strftime("%B %Y")
-    fig.text(0.02, 0.025, f"Source: BEA; author's calculations from 177 detailed PCE categories. "
-             f"Data through {through}.", fontsize=11.5, color="#555555")
+    for i, line in enumerate(reversed(lines)):
+        fig.text(0.02, 0.025 + 0.026 * i, line, fontsize=11.5 if len(lines) == 1 else 10.5, color="#555555",
+                 fontweight="bold" if line.startswith("Chart:") else "normal")
     fig.savefig(path, facecolor="white")
     plt.close(fig)
 

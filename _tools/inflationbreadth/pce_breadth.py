@@ -323,43 +323,98 @@ def update():
     return build()
 
 
-SITE = ROOT / "site"  # local clone of davekodnani/davekodnani.github.io
 SITE_PAGE = "inflationbreadth/index.html"
-CODE_FILES = ["pce_breadth.py", "cpi.py", "cpi_weights.py", "charts.py", "gate.py", "README.md",
+TOOLS_DIR = "_tools/inflationbreadth"
+CODE_FILES = ["pce_breadth.py", "cpi.py", "cpi_weights.py", "charts.py", "gate.py", "release.py",
+              "README.md", "AUTOMATION.md", "requirements.txt",
               "config/components_dallas177.csv", "config/components_cleveland45.csv",
-              "config/cpi_ri_december.csv", "config/chart_template.html"]
+              "config/cpi_ri_december.csv", "config/chart_template.html", "config/release_calendar.csv",
+              "config/fonts/Lato-Regular.ttf", "config/fonts/Lato-Bold.ttf"]
+# Committed with each publish so a fresh checkout (the cloud task) has the last published state
+# and a cache to fall back on if one source is down.
+DATA_FILES = ["data/raw/meta.json", "data/raw/cpi_meta.json", "data/raw/emailed.json",
+              "data/raw/prices_U20404.csv", "data/raw/nominal_U20405.csv", "data/raw/cpi_bls.csv"]
+
+
+def site_dir():
+    """The site repo: $SITE_DIR, else the repo this code sits in (cloud checkout), else ./site."""
+    if os.environ.get("SITE_DIR"):
+        return Path(os.environ["SITE_DIR"]).resolve()
+    if ROOT.parent.name == "_tools" and (ROOT.parent.parent / ".git").exists():
+        return ROOT.parent.parent
+    return ROOT / "site"  # local clone of davekodnani/davekodnani.github.io
+
+
+SITE = site_dir()
+IN_SITE = (SITE / TOOLS_DIR).resolve() == ROOT
+
+
+def git(*a):
+    import subprocess
+    return subprocess.run(["git", "-C", str(SITE), *a], check=True, capture_output=True, text=True).stdout
+
+
+def sync_site():
+    """Make sure the site repo exists and is current with origin/main."""
+    import subprocess
+    if not (SITE / ".git").exists():
+        subprocess.run(["gh", "repo", "clone", "davekodnani/davekodnani.github.io", str(SITE)], check=True)
+    git("pull", "-q", "--rebase", "--autostash", "origin", "main")
+
+
+def commit_files(paths, message):
+    """Copy files (paths relative to ROOT) into the site repo's tools folder if needed, commit, push."""
+    import shutil
+    sync_site()
+    for f in paths:
+        dst = SITE / TOOLS_DIR / f
+        if not IN_SITE and (ROOT / f).exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / f, dst)
+    return _commit_push([f"{TOOLS_DIR}/{f}" for f in paths if (SITE / TOOLS_DIR / f).exists()], message)
+
+
+def _commit_push(paths, message):
+    git("add", "-f", *paths)
+    if not git("status", "--porcelain", *paths).strip():
+        return False
+    git("-c", "user.name=Devesh Kodnani", "-c", "user.email=devesh.kodnani@gmail.com", "commit", "-q", "-m",
+        f"{message}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+    for attempt in range(3):
+        try:
+            git("push", "-q", "origin", "HEAD:main")
+            return True
+        except Exception:
+            if attempt == 2:
+                raise
+            git("pull", "-q", "--rebase", "--autostash", "origin", "main")
 
 
 def publish():
-    """Encrypt the built page into the site repo, commit, push, and wait until it is live."""
+    """Encrypt the built page into the site repo, commit code and data, push, wait until live."""
     import hashlib
     import shutil
-    import subprocess
     import gate
 
     src = CHARTS / "inflation_breadth.html"
-    git = lambda *a: subprocess.run(["git", "-C", str(SITE), *a], check=True, capture_output=True, text=True).stdout
-    if not (SITE / ".git").exists():
-        subprocess.run(["gh", "repo", "clone", "davekodnani/davekodnani.github.io", str(SITE)], check=True)
-    git("pull", "-q", "--rebase")
+    sync_site()
     page = SITE / SITE_PAGE
     page.write_text(gate.gate(src.read_text(), gate.password(), "Inflation Breadth"))
-    for f in CODE_FILES:  # keep a copy of the source alongside the page (not served by Jekyll)
-        dst = SITE / "_tools" / "inflationbreadth" / f
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / f, dst)
-    git("add", SITE_PAGE, "_tools/inflationbreadth")
-    if not git("status", "--porcelain", SITE_PAGE, "_tools/inflationbreadth").strip():
-        log("site already up to date")
-        return
+    if not IN_SITE:  # keep a copy of the source and data alongside the page (Jekyll doesn't serve _tools)
+        for f in CODE_FILES + DATA_FILES:
+            if (ROOT / f).exists():
+                dst = SITE / TOOLS_DIR / f
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / f, dst)
     pm = json.loads((RAW / "meta.json").read_text())["latest_month"]
     cm = json.loads((RAW / "cpi_meta.json").read_text())["latest_month"]
-    git("-c", "user.name=Devesh Kodnani", "-c", "user.email=devesh.kodnani@gmail.com", "commit", "-q", "-m",
-        f"Inflation breadth: PCE through {pm}, CPI through {cm}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
-    git("push", "-q", "origin", "main")
+    paths = [SITE_PAGE] + [f"{TOOLS_DIR}/{f}" for f in CODE_FILES + DATA_FILES if (SITE / TOOLS_DIR / f).exists()]
+    if not _commit_push(paths, f"Inflation breadth: PCE through {pm}, CPI through {cm}"):
+        log("site already up to date")
+        return
     log("pushed; waiting for GitHub Pages")
     want = hashlib.md5(page.read_bytes()).hexdigest()
-    for _ in range(60):
+    for _ in range(int(float(os.environ.get("PUBLISH_WAIT_MIN", "15")) * 4)):
         time.sleep(15)
         try:
             live = requests.get(f"https://deveshkodnani.com/{SITE_PAGE.rsplit('/', 1)[0]}/",
@@ -369,7 +424,7 @@ def publish():
                 return
         except Exception:
             pass
-    log("WARNING: pushed, but the live page hadn't updated after 15 min (GitHub Pages delay?)")
+    log("WARNING: pushed, but the live page hadn't updated yet (GitHub Pages delay?)")
 
 
 def fmt_thr(t):

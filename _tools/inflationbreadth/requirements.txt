@@ -1,0 +1,5 @@
+pandas>=2.2,<3
+numpy>=1.26
+requests>=2.31
+cryptography>=42
+matplotlib>=3.8

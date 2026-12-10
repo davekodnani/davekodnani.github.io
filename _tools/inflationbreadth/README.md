@@ -18,6 +18,11 @@ CPI details:
 - **Validation:** the median CPI recomputed from these components and weights matches the Cleveland Fed's within about 0.15pp on average.
 
 ## Updating after a release
+A Claude scheduled task does this automatically on CPI and PCE release mornings: it updates the
+page and emails three spending-weighted charts for the measure just released. See
+[AUTOMATION.md](AUTOMATION.md); the logic is in `release.py`.
+
+By hand:
 ```
 python3 pce_breadth.py release   # fetch PCE + CPI, rebuild, encrypt, push to the site, wait until live
 ```
